@@ -10,6 +10,12 @@ enum QualityOption: String, CaseIterable {
     case audio = "Только аудио (MP3)"
 }
 
+enum CookiesOption {
+    case none
+    case browser(String)
+    case file(String)
+}
+
 // MARK: - Менеджер загрузки
 
 protocol DownloadManagerDelegate: AnyObject {
@@ -60,7 +66,7 @@ final class DownloadManager {
         }
     }
 
-    func start(url: String, quality: QualityOption, allowPlaylist: Bool) {
+    func start(url: String, quality: QualityOption, allowPlaylist: Bool, cookies: CookiesOption) {
         let clean = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else {
             emit("⚠️ Сначала вставьте ссылку на видео")
@@ -77,6 +83,15 @@ final class DownloadManager {
 
         var args: [String] = ["--no-colors", "--newline"]
         if !allowPlaylist { args.append("--no-playlist") }
+
+        switch cookies {
+        case .none:
+            break
+        case .browser(let name):
+            args += ["--cookies-from-browser", name]
+        case .file(let path):
+            args += ["--cookies", path]
+        }
 
         switch quality {
         case .best:
@@ -222,6 +237,10 @@ final class MainViewController: NSViewController {
     private let logView = NSTextView()
     private var logText = ""
 
+    private let cookiesPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let cookiesPathField = NSTextField(string: "")
+    private var cookiesFilePath: String?
+
     override func viewDidLoad() {
         super.viewDidLoad()
         manager.delegate = self
@@ -293,6 +312,24 @@ final class MainViewController: NSViewController {
         chooseButton.action = #selector(chooseFolderTapped)
         let folderRow = horizontal([folderLabel, folderField, chooseButton], spacing: 8)
 
+        // Cookies (нужны YouTube, чтобы не получать «вы не бот»)
+        let cookiesLabel = NSTextField(labelWithString: "Cookies:")
+        cookiesLabel.font = .systemFont(ofSize: 12)
+        for item in ["Без cookies", "Chrome", "Safari", "Firefox", "Edge", "Файл cookies.txt..."] {
+            cookiesPopup.addItem(withTitle: item)
+        }
+        cookiesPopup.target = self
+        cookiesPopup.action = #selector(cookiesChanged)
+        cookiesPathField.font = .systemFont(ofSize: 11)
+        cookiesPathField.isEditable = false
+        cookiesPathField.isSelectable = true
+        cookiesPathField.isBordered = false
+        cookiesPathField.drawsBackground = false
+        cookiesPathField.lineBreakMode = .byTruncatingMiddle
+        cookiesPathField.placeholderString = "файл не выбран"
+        setLowHugging(cookiesPathField)
+        let cookiesRow = horizontal([cookiesLabel, cookiesPopup, cookiesPathField], spacing: 8)
+
         // Кнопки
         downloadButton.bezelStyle = .rounded
         downloadButton.contentTintColor = .controlAccentColor
@@ -340,7 +377,7 @@ final class MainViewController: NSViewController {
         footer.textColor = .tertiaryLabelColor
 
         let root = vertical([
-            header, urlLabel, urlRow, qualityRow, folderRow,
+            header, urlLabel, urlRow, qualityRow, folderRow, cookiesRow,
             playlistCheckbox, actionsRow, progressRow, logScroll, footer,
         ], spacing: 12)
         root.alignment = .leading
@@ -409,12 +446,40 @@ final class MainViewController: NSViewController {
         }
     }
 
+    @objc private func cookiesChanged() {
+        if cookiesPopup.indexOfSelectedItem == 5 {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            panel.prompt = "Выбрать"
+            if panel.runModal() == .OK, let url = panel.url {
+                cookiesFilePath = url.path
+                cookiesPathField.stringValue = url.path
+                return
+            }
+            cookiesPopup.selectItem(at: 0)
+        }
+        cookiesFilePath = nil
+        cookiesPathField.stringValue = ""
+    }
+
+    private func currentCookiesOption() -> CookiesOption {
+        let index = cookiesPopup.indexOfSelectedItem
+        if index == 5, let path = cookiesFilePath { return .file(path) }
+        if index > 0 && index < 5 {
+            return .browser(["chrome", "safari", "firefox", "edge"][index - 1])
+        }
+        return .none
+    }
+
     @objc private func downloadTapped() {
         let option = QualityOption.allCases[qualityPopup.indexOfSelectedItem]
         let allowPlaylist = playlistCheckbox.state == .on
         logText = ""
         logView.string = ""
-        manager.start(url: urlField.stringValue, quality: option, allowPlaylist: allowPlaylist)
+        manager.start(url: urlField.stringValue, quality: option,
+                      allowPlaylist: allowPlaylist, cookies: currentCookiesOption())
     }
 
     @objc private func cancelTapped() {
@@ -448,6 +513,7 @@ extension MainViewController: DownloadManagerDelegate {
         urlField.isEnabled = !running
         qualityPopup.isEnabled = !running
         chooseButton.isEnabled = !running
+        cookiesPopup.isEnabled = !running
         playlistCheckbox.isEnabled = !running
     }
 }
