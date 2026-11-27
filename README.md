@@ -59,6 +59,19 @@ brew install yt-dlp ffmpeg deno
 - `ffmpeg` — объединение видео и аудио, конвертация в MP3
 - `deno` — JavaScript-вызовы для YouTube
 
+## Иконка
+
+В проекте есть фирменная иконка `Resources/AppIcon.icns` (синий скруглённый квадрат со стрелкой загрузки).
+Она пересобирается из `Resources/make_icon.swift`:
+
+```bash
+swiftc -O Resources/make_icon.swift -o /tmp/make_icon
+/tmp/make_icon Resources/AppIcon.iconset
+iconutil -c icns Resources/AppIcon.iconset -o Resources/AppIcon.icns
+```
+
+`build.sh` автоматически кладёт иконку в `Contents/Resources/` и прописывает её в `Info.plist`.
+
 ## Сборка
 
 Нужны только Xcode Command Line Tools (команда `swiftc`):

@@ -17,8 +17,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 echo "==> Компилируем приложение (AppKit)"
 swiftc -O -o "$BIN" Sources/*.swift
 
-echo "==> Копируем Info.plist"
+echo "==> Копируем Info.plist и иконку"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 echo "==> Подписываем локально (ad-hoc)"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
