@@ -16,6 +16,26 @@ enum CookiesOption {
     case file(String)
 }
 
+enum VideoFormatOption: String, CaseIterable, Identifiable {
+    case auto = "Как на сайте (авто)"
+    case mp4 = "MP4"
+    case mkv = "MKV"
+    case webm = "WebM"
+    case mov = "MOV"
+    case avi = "AVI"
+    case flv = "FLV"
+
+    var id: String { rawValue }
+
+    /// Расширение контейнера для ffmpeg, nil — оставить как есть.
+    var container: String? {
+        switch self {
+        case .auto: return nil
+        default: return rawValue.lowercased()
+        }
+    }
+}
+
 // MARK: - Менеджер загрузки
 
 protocol DownloadManagerDelegate: AnyObject {
@@ -66,7 +86,8 @@ final class DownloadManager {
         }
     }
 
-    func start(url: String, quality: QualityOption, allowPlaylist: Bool, cookies: CookiesOption) {
+    func start(url: String, quality: QualityOption, allowPlaylist: Bool,
+               cookies: CookiesOption, format: VideoFormatOption) {
         let clean = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else {
             emit("⚠️ Сначала вставьте ссылку на видео")
@@ -102,6 +123,12 @@ final class DownloadManager {
             args += ["-f", "bestvideo[height<=720]+bestaudio/best[height<=720]"]
         case .audio:
             args += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        }
+
+        // Смена контейнера: merge для раздельных потоков + remux для одиночных файлов.
+        // Для аудио (MP3) эти опции не нужны.
+        if quality != .audio, let container = format.container {
+            args += ["--merge-output-format", container, "--remux-video", container]
         }
 
         args += ["-o", outputDirectory + "/%(title)s [%(id)s].%(ext)s"]
@@ -224,6 +251,7 @@ final class MainViewController: NSViewController {
 
     private let urlField = NSTextField(string: "")
     private let qualityPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let formatPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let folderField = NSTextField(string: "")
     private let playlistCheckbox = NSButton(checkboxWithTitle: "Скачать плейлист целиком (иначе только одно видео)",
                                              target: nil, action: nil)
@@ -295,6 +323,13 @@ final class MainViewController: NSViewController {
         qualityPopup.selectItem(at: 0)
         let qualityRow = horizontal([qualityLabel, qualityPopup], spacing: 8)
 
+        // Формат файла
+        let formatLabel = NSTextField(labelWithString: "Формат:")
+        formatLabel.font = .systemFont(ofSize: 12)
+        for option in VideoFormatOption.allCases { formatPopup.addItem(withTitle: option.rawValue) }
+        formatPopup.selectItem(at: 0)
+        let formatRow = horizontal([formatLabel, formatPopup], spacing: 8)
+
         // Папка
         let folderLabel = NSTextField(labelWithString: "Папка:")
         folderLabel.font = .systemFont(ofSize: 12)
@@ -315,7 +350,7 @@ final class MainViewController: NSViewController {
         // Cookies (нужны YouTube, чтобы не получать «вы не бот»)
         let cookiesLabel = NSTextField(labelWithString: "Cookies:")
         cookiesLabel.font = .systemFont(ofSize: 12)
-        for item in ["Без cookies", "Chrome", "Safari", "Firefox", "Edge", "Файл cookies.txt..."] {
+        for item in ["Без cookies", "Chrome (сохранённые cookies)", "Safari", "Firefox", "Edge", "Файл cookies.txt..."] {
             cookiesPopup.addItem(withTitle: item)
         }
         cookiesPopup.target = self
@@ -377,7 +412,7 @@ final class MainViewController: NSViewController {
         footer.textColor = .tertiaryLabelColor
 
         let root = vertical([
-            header, urlLabel, urlRow, qualityRow, folderRow, cookiesRow,
+            header, urlLabel, urlRow, qualityRow, formatRow, folderRow, cookiesRow,
             playlistCheckbox, actionsRow, progressRow, logScroll, footer,
         ], spacing: 12)
         root.alignment = .leading
@@ -467,8 +502,15 @@ final class MainViewController: NSViewController {
     private func currentCookiesOption() -> CookiesOption {
         let index = cookiesPopup.indexOfSelectedItem
         if index == 5, let path = cookiesFilePath { return .file(path) }
-        if index > 0 && index < 5 {
-            return .browser(["chrome", "safari", "firefox", "edge"][index - 1])
+        if index == 1 {
+            // Сохранённый файл cookies работает без Full Disk Access и не сбрасывается
+            // при пересборке приложения. Если файла нет — пробуем прочитать браузер напрямую.
+            let saved = NSHomeDirectory() + "/Library/Application Support/VideoGrabber/cookies.txt"
+            if FileManager.default.fileExists(atPath: saved) { return .file(saved) }
+            return .browser("chrome")
+        }
+        if index > 1 && index < 5 {
+            return .browser(["safari", "firefox", "edge"][index - 2])
         }
         return .none
     }
@@ -478,8 +520,10 @@ final class MainViewController: NSViewController {
         let allowPlaylist = playlistCheckbox.state == .on
         logText = ""
         logView.string = ""
+        let format = VideoFormatOption.allCases[formatPopup.indexOfSelectedItem]
         manager.start(url: urlField.stringValue, quality: option,
-                      allowPlaylist: allowPlaylist, cookies: currentCookiesOption())
+                      allowPlaylist: allowPlaylist, cookies: currentCookiesOption(),
+                      format: format)
     }
 
     @objc private func cancelTapped() {
@@ -512,6 +556,7 @@ extension MainViewController: DownloadManagerDelegate {
         cancelButton.isHidden = !running
         urlField.isEnabled = !running
         qualityPopup.isEnabled = !running
+        formatPopup.isEnabled = !running
         chooseButton.isEnabled = !running
         cookiesPopup.isEnabled = !running
         playlistCheckbox.isEnabled = !running
