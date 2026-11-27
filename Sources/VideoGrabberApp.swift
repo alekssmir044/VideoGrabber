@@ -3,11 +3,18 @@ import Foundation
 
 // MARK: - Качество загрузки
 
-enum QualityOption: String, CaseIterable {
+enum QualityOption: String, CaseIterable, Identifiable {
     case best = "Лучшее доступное"
     case fullHD = "1080p (Full HD)"
     case hd = "720p (HD)"
-    case audio = "Только аудио (MP3)"
+    case audioMP3 = "Только аудио (MP3)"
+    case audioFLAC = "Только аудио (FLAC)"
+
+    var id: String { rawValue }
+
+    var isAudioOnly: Bool {
+        self == .audioMP3 || self == .audioFLAC
+    }
 }
 
 enum CookiesOption {
@@ -121,13 +128,15 @@ final class DownloadManager {
             args += ["-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]"]
         case .hd:
             args += ["-f", "bestvideo[height<=720]+bestaudio/best[height<=720]"]
-        case .audio:
+        case .audioMP3:
             args += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        case .audioFLAC:
+            args += ["-x", "--audio-format", "flac"]
         }
 
         // Смена контейнера: merge для раздельных потоков + remux для одиночных файлов.
-        // Для аудио (MP3) эти опции не нужны.
-        if quality != .audio, let container = format.container {
+        // Для аудио (MP3/FLAC) эти опции не нужны.
+        if !quality.isAudioOnly, let container = format.container {
             args += ["--merge-output-format", container, "--remux-video", container]
         }
 
@@ -321,6 +330,8 @@ final class MainViewController: NSViewController {
         qualityLabel.font = .systemFont(ofSize: 12)
         for option in QualityOption.allCases { qualityPopup.addItem(withTitle: option.rawValue) }
         qualityPopup.selectItem(at: 0)
+        qualityPopup.target = self
+        qualityPopup.action = #selector(qualityChanged)
         let qualityRow = horizontal([qualityLabel, qualityPopup], spacing: 8)
 
         // Формат файла
@@ -465,8 +476,20 @@ final class MainViewController: NSViewController {
 
     // MARK: Действия
 
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        // Сразу переводим фокус в поле ссылки, чтобы Cmd+V работал без клика.
+        view.window?.makeFirstResponder(urlField)
+    }
+
+    @objc private func qualityChanged() {
+        let option = QualityOption.allCases[qualityPopup.indexOfSelectedItem]
+        formatPopup.isEnabled = !option.isAudioOnly
+    }
+
     @objc private func pasteTapped() {
         urlField.stringValue = NSPasteboard.general.string(forType: .string) ?? urlField.stringValue
+        view.window?.makeFirstResponder(urlField)
     }
 
     @objc private func chooseFolderTapped() {
@@ -556,7 +579,8 @@ extension MainViewController: DownloadManagerDelegate {
         cancelButton.isHidden = !running
         urlField.isEnabled = !running
         qualityPopup.isEnabled = !running
-        formatPopup.isEnabled = !running
+        let option = QualityOption.allCases[qualityPopup.indexOfSelectedItem]
+        formatPopup.isEnabled = !running && !option.isAudioOnly
         chooseButton.isEnabled = !running
         cookiesPopup.isEnabled = !running
         playlistCheckbox.isEnabled = !running
@@ -568,7 +592,51 @@ extension MainViewController: DownloadManagerDelegate {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
 
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "О VideoGrabber",
+                        action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+                        keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Выйти",
+                        action: #selector(NSApplication.terminate(_:)),
+                        keyEquivalent: "q")
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Правка")
+        func addEdit(_ title: String, _ action: Selector, _ key: String) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = [.command]
+            editMenu.addItem(item)
+        }
+        addEdit("Вырезать", #selector(NSText.cut(_:)), "x")
+        addEdit("Копировать", #selector(NSText.copy(_:)), "c")
+        addEdit("Вставить", #selector(NSText.paste(_:)), "v")
+        addEdit("Выделить всё", #selector(NSText.selectAll(_:)), "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Окно")
+        windowMenu.addItem(withTitle: "Свернуть",
+                           action: #selector(NSWindow.miniaturize(_:)),
+                           keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Закрыть",
+                           action: #selector(NSWindow.performClose(_:)),
+                           keyEquivalent: "w")
+        windowItem.submenu = windowMenu
+        mainMenu.addItem(windowItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setupMainMenu()
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 700, height: 660),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
