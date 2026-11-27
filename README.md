@@ -33,14 +33,28 @@ YouTube часто требует авторизацию даже для пуб�
 В выпадающем списке «Cookies» выберите браузер, где вы вошли в YouTube (Chrome / Safari / Firefox / Edge),
 либо пункт «Файл cookies.txt...» и укажите файл cookies в формате Netscape.
 
+**На другом компьютере:** выберите браузер в списке Cookies и нажмите кнопку **«Обновить»** —
+приложение само экспортирует свежие cookies в `~/Library/Application Support/VideoGrabber/cookies.txt`.
+Если macOS не даст доступ к базе браузера, один раз включите **Full Disk Access** для
+`VideoGrabber.app` в Системных настройках и нажмите «Обновить» снова. Старый файл при этом
+удаляется автоматически: иначе устаревшие значения `SID` перезаписывают свежие cookies.
+
+Альтернативы из [официального FAQ yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp):
+экспорт cookies через расширение «Get cookies.txt LOCALLY» и выбор файла в приложении.
+[PO Token Guide](https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide) рекомендует плагины
+`bgutil-ytdlp-pot-provider` / `yt-dlp-getpot-wpc`, но токены не гарантируют обход проверки
+по IP и в текущем виде не заменяют cookies.
+
 - Пункт «Chrome (сохранённые cookies)» использует готовый файл
   `~/Library/Application Support/VideoGrabber/cookies.txt` — он работает без Full Disk Access.
   Обновить его можно командой (нужен доступ к cookies Chrome):
 
   ```bash
-  yt-dlp --cookies "$HOME/Library/Application Support/VideoGrabber/cookies.txt" \
-    --cookies-from-browser chrome --simulate --no-playlist "https://www.youtube.com"
+  ./Resources/refresh_cookies.sh
   ```
+  Скрипт обязательно удаляет старый файл перед экспортом: иначе устаревшие
+  значения `SID` из него перезаписывают свежие cookies браузера и YouTube
+  снова начинает требовать проверку «вы не бот».
 
 - Прямое чтение cookies через Safari/Firefox/Edge может требовать **Full Disk Access** для `VideoGrabber.app`
   (Системные настройки → Конфиденциальность и безопасность → Полный доступ к диску).
@@ -78,10 +92,14 @@ iconutil -c icns Resources/AppIcon.iconset -o Resources/AppIcon.icns
 Нужны только Xcode Command Line Tools (команда `swiftc`):
 
 ```bash
-chmod +x build.sh
+chmod +x Resources/download_tools.sh build.sh
+./Resources/download_tools.sh   # одноразово: yt-dlp + ffmpeg + deno
 ./build.sh
 open VideoGrabber.app
 ```
+
+Готовый `.pkg` из [Releases](https://github.com/alekssmir044/VideoGrabber/releases)
+уже содержит все зависимости и скачивать их отдельно не требует.
 
 Приложение соберётся в папке проекта. При желании перетащите `VideoGrabber.app` в `/Applications`.
 

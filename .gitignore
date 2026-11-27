@@ -1,5 +1,8 @@
 # Собранное приложение и системные файлы
 VideoGrabber.app/
+Resources/tools/
+build/
+*.pkg
 .DS_Store
 *.swp
 .build/

@@ -21,6 +21,16 @@ echo "==> Копируем Info.plist и иконку"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
+if [ -d Resources/tools ]; then
+    echo "==> Копируем зависимости (yt-dlp, ffmpeg, deno) в бандл"
+    mkdir -p "$APP/Contents/Resources/tools"
+    cp -R Resources/tools/. "$APP/Contents/Resources/tools/"
+    chmod +x "$APP"/Contents/Resources/tools/*
+    for tool in "$APP"/Contents/Resources/tools/*; do
+        codesign --force --sign - "$tool" >/dev/null 2>&1 || true
+    done
+fi
+
 echo "==> Подписываем локально (ad-hoc)"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 

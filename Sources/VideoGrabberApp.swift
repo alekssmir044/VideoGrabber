@@ -61,14 +61,32 @@ final class DownloadManager {
     private var process: Process?
     private let percentPattern = #"\[download\]\s+(\d+(?:\.\d+)?)%"#
 
+    private var bundledTools: String? {
+        Bundle.main.resourceURL?.appendingPathComponent("tools").path
+    }
+
     private var ytDlpPath: String? {
         let fm = FileManager.default
-        let candidates = [
+        var candidates: [String] = []
+        if let bundledTools { candidates.append(bundledTools + "/yt-dlp") }
+        candidates += [
             "/opt/homebrew/bin/yt-dlp",
             "/usr/local/bin/yt-dlp",
             NSHomeDirectory() + "/.local/bin/yt-dlp",
         ]
         return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    private func taskEnvironment() -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        var binPaths: [String] = []
+        if let bundledTools { binPaths.append(bundledTools) }
+        binPaths += [
+            "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin",
+            "/bin", "/usr/sbin", "/sbin",
+        ]
+        env["PATH"] = binPaths.joined(separator: ":")
+        return env
     }
 
     private func emit(_ line: String) {
@@ -77,6 +95,8 @@ final class DownloadManager {
             self.delegate?.downloadManager(self, didAppendLine: line)
         }
     }
+
+    func note(_ line: String) { emit(line) }
 
     private func setStatus(_ status: String, progress: Double) {
         DispatchQueue.main.async { [weak self] in
@@ -150,14 +170,8 @@ final class DownloadManager {
         task.executableURL = URL(fileURLWithPath: exe)
         task.arguments = args + [clean]
 
-        // GUI-приложение не наследует PATH из терминала — задаём его явно,
-        // чтобы yt-dlp мог найти ffmpeg и deno.
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = [
-            "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin",
-            "/bin", "/usr/sbin", "/sbin",
-        ].joined(separator: ":")
-        task.environment = env
+        // GUI-приложение не наследует PATH из терминала — задаём его явно.
+        task.environment = taskEnvironment()
 
         let pipe = Pipe()
         task.standardOutput = pipe
@@ -228,6 +242,72 @@ final class DownloadManager {
         emit("🛑 Отменено пользователем")
     }
 
+    /// Обновляет cookies из браузера и сохраняет их в файл приложения.
+    /// Старый файл удаляется обязательно: иначе устаревшие SID перезаписывают свежие.
+    func refreshCookies(browser: String) {
+        guard let exe = ytDlpPath else {
+            setStatus("yt-dlp не найден", progress: 0)
+            return
+        }
+        let saved = NSHomeDirectory() + "/Library/Application Support/VideoGrabber/cookies.txt"
+        try? FileManager.default.createDirectory(
+            at: URL(fileURLWithPath: saved).deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        stop()
+        setRunning(true)
+        setStatus("Обновление cookies из \(browser)...", progress: 0)
+
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: exe)
+        task.arguments = [
+            "--no-colors",
+            "--cookies", saved,
+            "--cookies-from-browser", browser,
+            "--simulate", "--no-playlist",
+            "https://www.youtube.com",
+        ]
+        task.environment = taskEnvironment()
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = pipe
+        process = task
+
+        DispatchQueue.global().async { [weak self] in
+            try? FileManager.default.removeItem(atPath: saved)
+            do {
+                try task.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                task.waitUntilExit()
+                let output = String(decoding: data, as: UTF8.self)
+                let ok = task.terminationStatus == 0
+                    && FileManager.default.fileExists(atPath: saved)
+                if ok {
+                    try? FileManager.default.setAttributes(
+                        [.posixPermissions: 0o600], ofItemAtPath: saved
+                    )
+                }
+                DispatchQueue.main.async {
+                    for line in output.split(separator: "\n") { self?.emit(String(line)) }
+                    if ok {
+                        self?.setStatus("✅ Cookies обновлены", progress: 1)
+                        self?.emit("✅ Cookies сохранены: \(saved)")
+                    } else {
+                        self?.setStatus("❌ Не удалось обновить cookies", progress: 0)
+                        self?.emit("❌ Если macOS просит доступ — включите Full Disk Access для VideoGrabber.app")
+                    }
+                    self?.setRunning(false)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self?.emit("❌ \(error.localizedDescription)")
+                    self?.setStatus("❌ Ошибка обновления cookies", progress: 0)
+                    self?.setRunning(false)
+                }
+            }
+        }
+    }
+
     private func handleLine(_ line: String) {
         let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -275,6 +355,7 @@ final class MainViewController: NSViewController {
     private var logText = ""
 
     private let cookiesPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let refreshCookiesButton = NSButton(title: "Обновить", target: nil, action: nil)
     private let cookiesPathField = NSTextField(string: "")
     private var cookiesFilePath: String?
 
@@ -374,7 +455,13 @@ final class MainViewController: NSViewController {
         cookiesPathField.lineBreakMode = .byTruncatingMiddle
         cookiesPathField.placeholderString = "файл не выбран"
         setLowHugging(cookiesPathField)
-        let cookiesRow = horizontal([cookiesLabel, cookiesPopup, cookiesPathField], spacing: 8)
+        refreshCookiesButton.bezelStyle = .rounded
+        refreshCookiesButton.target = self
+        refreshCookiesButton.action = #selector(refreshCookiesTapped)
+        refreshCookiesButton.toolTip = "Обновить cookies из выбранного браузера"
+        let cookiesRow = horizontal([
+            cookiesLabel, cookiesPopup, refreshCookiesButton, cookiesPathField,
+        ], spacing: 8)
 
         // Кнопки
         downloadButton.bezelStyle = .rounded
@@ -538,6 +625,20 @@ final class MainViewController: NSViewController {
         return .none
     }
 
+    @objc private func refreshCookiesTapped() {
+        let index = cookiesPopup.indexOfSelectedItem
+        let browsers = ["chrome", "safari", "firefox", "edge"]
+        guard index >= 1 && index <= 4 else {
+            logText = ""
+            logView.string = ""
+            manager.note("ℹ️ Выберите браузер в списке Cookies, затем нажмите «Обновить»")
+            return
+        }
+        logText = ""
+        logView.string = ""
+        manager.refreshCookies(browser: browsers[index - 1])
+    }
+
     @objc private func downloadTapped() {
         let option = QualityOption.allCases[qualityPopup.indexOfSelectedItem]
         let allowPlaylist = playlistCheckbox.state == .on
@@ -583,6 +684,7 @@ extension MainViewController: DownloadManagerDelegate {
         formatPopup.isEnabled = !running && !option.isAudioOnly
         chooseButton.isEnabled = !running
         cookiesPopup.isEnabled = !running
+        refreshCookiesButton.isEnabled = !running
         playlistCheckbox.isEnabled = !running
     }
 }
