@@ -215,7 +215,6 @@ final class MainViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         manager.delegate = self
-        manager.outputDirectory = folderField.stringValue
         buildUI()
     }
 
@@ -334,7 +333,8 @@ final class MainViewController: NSViewController {
             header, urlLabel, urlRow, qualityRow, folderRow,
             playlistCheckbox, actionsRow, progressRow, logScroll, footer,
         ], spacing: 12)
-        root.alignment = .width
+        root.alignment = .leading
+        disableAutoresizing(on: root)
         view.addSubview(root)
         NSLayoutConstraint.activate([
             root.topAnchor.constraint(equalTo: view.topAnchor, constant: 20),
@@ -342,6 +342,19 @@ final class MainViewController: NSViewController {
             root.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
             root.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20),
         ])
+        // Каждая строка должна занимать всю ширину окна, иначе поля сжимаются
+        // до своей intrinsic-ширины и уезжают к правому краю.
+        for row in root.arrangedSubviews {
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            ])
+        }
+    }
+
+    private func disableAutoresizing(on view: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        for subview in view.subviews { disableAutoresizing(on: subview) }
     }
 
     private func horizontal(_ views: [NSView], spacing: CGFloat) -> NSStackView {
@@ -428,7 +441,6 @@ extension MainViewController: DownloadManagerDelegate {
 
 // MARK: - Точка входа
 
-@main
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
 

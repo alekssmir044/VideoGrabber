@@ -15,7 +15,7 @@ echo "==> Создаём структуру .app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "==> Компилируем приложение (AppKit)"
-swiftc -O -parse-as-library -o "$BIN" Sources/*.swift
+swiftc -O -o "$BIN" Sources/*.swift
 
 echo "==> Копируем Info.plist"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
