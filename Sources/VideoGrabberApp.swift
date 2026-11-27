@@ -1,0 +1,454 @@
+import AppKit
+import Foundation
+
+// MARK: - Качество загрузки
+
+enum QualityOption: String, CaseIterable {
+    case best = "Лучшее доступное"
+    case fullHD = "1080p (Full HD)"
+    case hd = "720p (HD)"
+    case audio = "Только аудио (MP3)"
+}
+
+// MARK: - Менеджер загрузки
+
+protocol DownloadManagerDelegate: AnyObject {
+    func downloadManager(_ manager: DownloadManager, didUpdateStatus status: String, progress: Double)
+    func downloadManager(_ manager: DownloadManager, didAppendLine line: String)
+    func downloadManager(_ manager: DownloadManager, didChangeRunning running: Bool)
+}
+
+final class DownloadManager {
+    weak var delegate: DownloadManagerDelegate?
+
+    private(set) var isRunning = false
+    var outputDirectory: String = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Downloads").path
+
+    private var process: Process?
+    private let percentPattern = #"\[download\]\s+(\d+(?:\.\d+)?)%"#
+
+    private var ytDlpPath: String? {
+        let fm = FileManager.default
+        let candidates = [
+            "/opt/homebrew/bin/yt-dlp",
+            "/usr/local/bin/yt-dlp",
+            NSHomeDirectory() + "/.local/bin/yt-dlp",
+        ]
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    private func emit(_ line: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.delegate?.downloadManager(self, didAppendLine: line)
+        }
+    }
+
+    private func setStatus(_ status: String, progress: Double) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.delegate?.downloadManager(self, didUpdateStatus: status, progress: progress)
+        }
+    }
+
+    private func setRunning(_ running: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isRunning = running
+            self.delegate?.downloadManager(self, didChangeRunning: running)
+        }
+    }
+
+    func start(url: String, quality: QualityOption, allowPlaylist: Bool) {
+        let clean = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            emit("⚠️ Сначала вставьте ссылку на видео")
+            setStatus("Нет ссылки", progress: 0)
+            return
+        }
+        guard let exe = ytDlpPath else {
+            emit("❌ yt-dlp не найден. Установите: brew install yt-dlp ffmpeg deno")
+            setStatus("yt-dlp не найден", progress: 0)
+            return
+        }
+
+        stop()
+
+        var args: [String] = ["--no-colors", "--newline"]
+        if !allowPlaylist { args.append("--no-playlist") }
+
+        switch quality {
+        case .best:
+            args += ["-f", "bestvideo+bestaudio/best"]
+        case .fullHD:
+            args += ["-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]"]
+        case .hd:
+            args += ["-f", "bestvideo[height<=720]+bestaudio/best[height<=720]"]
+        case .audio:
+            args += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        }
+
+        args += ["-o", outputDirectory + "/%(title)s [%(id)s].%(ext)s"]
+
+        try? FileManager.default.createDirectory(
+            atPath: outputDirectory, withIntermediateDirectories: true
+        )
+
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: exe)
+        task.arguments = args + [clean]
+
+        // GUI-приложение не наследует PATH из терминала — задаём его явно,
+        // чтобы yt-dlp мог найти ffmpeg и deno.
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = [
+            "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin",
+            "/bin", "/usr/sbin", "/sbin",
+        ].joined(separator: ":")
+        task.environment = env
+
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = pipe
+
+        setRunning(true)
+        setStatus("Подключение...", progress: 0)
+        emit("▶ Загрузка: \(quality.rawValue)")
+        emit("📁 \(outputDirectory)")
+
+        let handle = pipe.fileHandleForReading
+        var buffer = ""
+
+        handle.readabilityHandler = { [weak self] fileHandle in
+            let data = fileHandle.availableData
+            if data.isEmpty {
+                fileHandle.readabilityHandler = nil
+                return
+            }
+            buffer += String(decoding: data, as: UTF8.self)
+            while let newline = buffer.range(of: "\n") {
+                let line = String(buffer[buffer.startIndex..<newline.lowerBound])
+                buffer.removeSubrange(buffer.startIndex..<newline.upperBound)
+                let output = line
+                DispatchQueue.main.async { self?.handleLine(output) }
+            }
+        }
+
+        task.terminationHandler = { [weak self] finishedTask in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                handle.readabilityHandler = nil
+                let rest = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rest.isEmpty { self.handleLine(rest) }
+                self.setRunning(false)
+                if finishedTask.terminationStatus == 0 {
+                    self.setStatus("✅ Готово", progress: 1)
+                    self.emit("✅ Завершено успешно")
+                } else {
+                    self.setStatus("❌ Ошибка (код \(finishedTask.terminationStatus))", progress: 0)
+                    self.emit("❌ Процесс завершился с кодом \(finishedTask.terminationStatus)")
+                }
+            }
+        }
+
+        process = task
+        do {
+            try task.run()
+        } catch {
+            setRunning(false)
+            setStatus("❌ Не удалось запустить", progress: 0)
+            emit("❌ \(error.localizedDescription)")
+        }
+    }
+
+    func stop() {
+        guard let task = process, task.isRunning else { return }
+        task.terminate()
+        emit("🛑 Отменено пользователем")
+    }
+
+    private func handleLine(_ line: String) {
+        let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        emit(text)
+
+        if text.contains("[Extracting]") || text.contains("[generic]") {
+            setStatus("Получение информации о видео...", progress: 0)
+        } else if let value = percent(from: text) {
+            setStatus(String(format: "Загрузка: %.0f%%", value), progress: value / 100)
+        } else if text.contains("[Merger]") || text.contains("[ffmpeg]")
+                    || text.contains("[PostProcessor]") {
+            setStatus("Обработка и сборка файла...", progress: 1)
+        }
+    }
+
+    private func percent(from text: String) -> Double? {
+        guard let regex = try? NSRegularExpression(pattern: percentPattern) else { return nil }
+        let ns = text as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        guard let match = regex.firstMatch(in: text, range: range),
+              let r = Range(match.range(at: 1), in: text) else { return nil }
+        return Double(text[r])
+    }
+}
+
+// MARK: - Окно и интерфейс
+
+final class MainViewController: NSViewController {
+    private let manager = DownloadManager()
+
+    private let urlField = NSTextField(string: "")
+    private let qualityPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let folderField = NSTextField(string: "")
+    private let playlistCheckbox = NSButton(checkboxWithTitle: "Скачать плейлист целиком (иначе только одно видео)",
+                                             target: nil, action: nil)
+    private let downloadButton = NSButton(title: "Скачать", target: nil, action: nil)
+    private let cancelButton = NSButton(title: "Отмена", target: nil, action: nil)
+    private let openFolderButton = NSButton(title: "Открыть папку", target: nil, action: nil)
+    private let pasteButton = NSButton(title: "Вставить", target: nil, action: nil)
+    private let chooseButton = NSButton(title: "Выбрать...", target: nil, action: nil)
+    private let statusField = NSTextField(labelWithString: "Готов к работе")
+    private let progressBar = NSProgressIndicator()
+    private let logView = NSTextView()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        manager.delegate = self
+        manager.outputDirectory = folderField.stringValue
+        buildUI()
+    }
+
+    private func buildUI() {
+        view.frame = NSRect(x: 0, y: 0, width: 700, height: 660)
+
+        // Заголовок
+        let icon = NSImageView(frame: NSRect(x: 0, y: 0, width: 40, height: 40))
+        icon.image = NSImage(systemSymbolName: "arrow.down.circle.fill",
+                             accessibilityDescription: nil)
+        icon.contentTintColor = .controlAccentColor
+        let title = NSTextField(labelWithString: "VideoGrabber")
+        title.font = .systemFont(ofSize: 19, weight: .bold)
+        let subtitle = NSTextField(labelWithString: "YouTube · TikTok · Instagram · X — локально и бесплатно")
+        subtitle.font = .systemFont(ofSize: 11)
+        subtitle.textColor = .secondaryLabelColor
+        let titleBox = NSView()
+        titleBox.addSubview(title)
+        titleBox.addSubview(subtitle)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        subtitle.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            title.topAnchor.constraint(equalTo: titleBox.topAnchor, constant: 2),
+            title.leadingAnchor.constraint(equalTo: titleBox.leadingAnchor),
+            subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
+            subtitle.leadingAnchor.constraint(equalTo: titleBox.leadingAnchor),
+            titleBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        ])
+        let header = horizontal([icon, titleBox], spacing: 12)
+
+        // Ссылка
+        let urlLabel = NSTextField(labelWithString: "Ссылка на видео")
+        urlLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        urlField.placeholderString = "https://..."
+        urlField.font = .systemFont(ofSize: 13)
+        urlField.bezelStyle = .roundedBezel
+        urlField.isBordered = true
+        urlField.drawsBackground = true
+        setLowHugging(urlField)
+        pasteButton.bezelStyle = .rounded
+        pasteButton.target = self
+        pasteButton.action = #selector(pasteTapped)
+        let urlRow = horizontal([urlField, pasteButton], spacing: 8)
+
+        // Качество
+        let qualityLabel = NSTextField(labelWithString: "Качество:")
+        qualityLabel.font = .systemFont(ofSize: 12)
+        for option in QualityOption.allCases { qualityPopup.addItem(withTitle: option.rawValue) }
+        qualityPopup.selectItem(at: 0)
+        let qualityRow = horizontal([qualityLabel, qualityPopup], spacing: 8)
+
+        // Папка
+        let folderLabel = NSTextField(labelWithString: "Папка:")
+        folderLabel.font = .systemFont(ofSize: 12)
+        folderField.stringValue = manager.outputDirectory
+        folderField.font = .systemFont(ofSize: 11)
+        folderField.isEditable = false
+        folderField.isSelectable = true
+        folderField.bezelStyle = .roundedBezel
+        folderField.isBordered = true
+        folderField.drawsBackground = true
+        folderField.lineBreakMode = .byTruncatingMiddle
+        setLowHugging(folderField)
+        chooseButton.bezelStyle = .rounded
+        chooseButton.target = self
+        chooseButton.action = #selector(chooseFolderTapped)
+        let folderRow = horizontal([folderLabel, folderField, chooseButton], spacing: 8)
+
+        // Кнопки
+        downloadButton.bezelStyle = .rounded
+        downloadButton.contentTintColor = .controlAccentColor
+        downloadButton.font = .systemFont(ofSize: 13, weight: .semibold)
+        downloadButton.target = self
+        downloadButton.action = #selector(downloadTapped)
+        cancelButton.bezelStyle = .rounded
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelTapped)
+        cancelButton.isHidden = true
+        openFolderButton.bezelStyle = .rounded
+        openFolderButton.target = self
+        openFolderButton.action = #selector(openFolderTapped)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let actionsRow = horizontal([downloadButton, cancelButton, spacer, openFolderButton], spacing: 8)
+
+        // Прогресс
+        statusField.font = .systemFont(ofSize: 12)
+        statusField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        progressBar.style = .bar
+        progressBar.isIndeterminate = false
+        progressBar.minValue = 0
+        progressBar.maxValue = 1
+        progressBar.doubleValue = 0
+        progressBar.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        let progressRow = vertical([statusField, progressBar], spacing: 6)
+
+        // Лог
+        logView.isEditable = false
+        logView.isRichText = false
+        logView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        logView.textColor = .secondaryLabelColor
+        logView.textContainer?.widthTracksTextView = true
+        let logScroll = NSScrollView(frame: .zero)
+        logScroll.documentView = logView
+        logScroll.hasVerticalScroller = true
+        logScroll.autohidesScrollers = true
+        logScroll.borderType = .bezelBorder
+        logScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
+
+        // Подвал
+        let footer = NSTextField(labelWithString: "Работает локально: yt-dlp + ffmpeg + deno")
+        footer.font = .systemFont(ofSize: 10)
+        footer.textColor = .tertiaryLabelColor
+
+        let root = vertical([
+            header, urlLabel, urlRow, qualityRow, folderRow,
+            playlistCheckbox, actionsRow, progressRow, logScroll, footer,
+        ], spacing: 12)
+        root.alignment = .width
+        view.addSubview(root)
+        NSLayoutConstraint.activate([
+            root.topAnchor.constraint(equalTo: view.topAnchor, constant: 20),
+            root.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            root.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            root.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20),
+        ])
+    }
+
+    private func horizontal(_ views: [NSView], spacing: CGFloat) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = spacing
+        stack.distribution = .fill
+        return stack
+    }
+
+    private func vertical(_ views: [NSView], spacing: CGFloat) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = spacing
+        return stack
+    }
+
+    private func setLowHugging(_ view: NSView) {
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+
+    // MARK: Действия
+
+    @objc private func pasteTapped() {
+        urlField.stringValue = NSPasteboard.general.string(forType: .string) ?? urlField.stringValue
+    }
+
+    @objc private func chooseFolderTapped() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Выбрать"
+        if panel.runModal() == .OK, let url = panel.url {
+            manager.outputDirectory = url.path
+            folderField.stringValue = url.path
+        }
+    }
+
+    @objc private func downloadTapped() {
+        let option = QualityOption.allCases[qualityPopup.indexOfSelectedItem]
+        let allowPlaylist = playlistCheckbox.state == .on
+        logView.string = ""
+        manager.start(url: urlField.stringValue, quality: option, allowPlaylist: allowPlaylist)
+    }
+
+    @objc private func cancelTapped() {
+        manager.stop()
+    }
+
+    @objc private func openFolderTapped() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: manager.outputDirectory))
+    }
+}
+
+// MARK: - Делегат загрузки
+
+extension MainViewController: DownloadManagerDelegate {
+    func downloadManager(_ manager: DownloadManager, didUpdateStatus status: String, progress: Double) {
+        statusField.stringValue = status
+        progressBar.doubleValue = progress
+    }
+
+    func downloadManager(_ manager: DownloadManager, didAppendLine line: String) {
+        logView.textStorage?.append(NSAttributedString(string: line + "\n", attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]))
+        logView.scrollToEndOfDocument(nil)
+    }
+
+    func downloadManager(_ manager: DownloadManager, didChangeRunning running: Bool) {
+        downloadButton.isHidden = running
+        cancelButton.isHidden = !running
+        urlField.isEnabled = !running
+        qualityPopup.isEnabled = !running
+        chooseButton.isEnabled = !running
+        playlistCheckbox.isEnabled = !running
+    }
+}
+
+// MARK: - Точка входа
+
+@main
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var window: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 660),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "VideoGrabber"
+        window.center()
+        window.setFrameAutosaveName("VideoGrabberWindow")
+        window.contentViewController = MainViewController()
+        window.makeKeyAndOrderFront(nil)
+        self.window = window
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}

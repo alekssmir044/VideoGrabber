@@ -1,0 +1,5 @@
+# Собранное приложение и системные файлы
+VideoGrabber.app/
+.DS_Store
+*.swp
+.build/
