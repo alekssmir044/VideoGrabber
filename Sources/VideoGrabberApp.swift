@@ -139,8 +139,17 @@ final class DownloadManager {
             DispatchQueue.main.async {
                 guard let self else { return }
                 handle.readabilityHandler = nil
+                // Процесс может завершиться раньше, чем сработает readabilityHandler —
+                // дочитываем pipe, иначе сообщения об ошибке теряются.
+                buffer += String(decoding: handle.readDataToEndOfFile(), as: UTF8.self)
+                while let newline = buffer.range(of: "\n") {
+                    let line = String(buffer[buffer.startIndex..<newline.lowerBound])
+                    buffer.removeSubrange(buffer.startIndex..<newline.upperBound)
+                    self.handleLine(line)
+                }
                 let rest = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !rest.isEmpty { self.handleLine(rest) }
+                buffer = ""
                 self.setRunning(false)
                 if finishedTask.terminationStatus == 0 {
                     self.setStatus("✅ Готово", progress: 1)
@@ -211,6 +220,7 @@ final class MainViewController: NSViewController {
     private let statusField = NSTextField(labelWithString: "Готов к работе")
     private let progressBar = NSProgressIndicator()
     private let logView = NSTextView()
+    private var logText = ""
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -354,6 +364,8 @@ final class MainViewController: NSViewController {
 
     private func disableAutoresizing(on view: NSView) {
         view.translatesAutoresizingMaskIntoConstraints = false
+        // NSScrollView сам управляет размером своего documentView.
+        guard !(view is NSScrollView) else { return }
         for subview in view.subviews { disableAutoresizing(on: subview) }
     }
 
@@ -400,6 +412,7 @@ final class MainViewController: NSViewController {
     @objc private func downloadTapped() {
         let option = QualityOption.allCases[qualityPopup.indexOfSelectedItem]
         let allowPlaylist = playlistCheckbox.state == .on
+        logText = ""
         logView.string = ""
         manager.start(url: urlField.stringValue, quality: option, allowPlaylist: allowPlaylist)
     }
@@ -422,10 +435,10 @@ extension MainViewController: DownloadManagerDelegate {
     }
 
     func downloadManager(_ manager: DownloadManager, didAppendLine line: String) {
-        logView.textStorage?.append(NSAttributedString(string: line + "\n", attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ]))
+        logText += line + "\n"
+        logView.string = logText
+        logView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        logView.textColor = .secondaryLabelColor
         logView.scrollToEndOfDocument(nil)
     }
 
